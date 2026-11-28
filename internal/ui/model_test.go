@@ -430,11 +430,13 @@ func TestEnterSearchesBareWords(t *testing.T) {
 	}
 }
 
+// The art size icon may take the top right corner of the preview, so nothing a screen shows
+// can be there: the background, which in three Echoes is one level off black.
 func TestArtCornerIsBlank(t *testing.T) {
 	m := colourModel(t, Options{})
 	for _, tk := range m.tokens {
 		for _, p := range [][2]int{{24, 0}, {25, 0}, {24, 1}, {25, 1}} {
-			if tk.Art.Base(p[0], p[1]) != (art.RGB{}) {
+			if c := tk.Art.Base(p[0], p[1]); c[0] > 1 || c[1] > 1 || c[2] > 1 {
 				t.Errorf("#%d has a pixel at %v, under the art size icon", tk.ID, p)
 			}
 		}
@@ -483,6 +485,56 @@ func TestPrintCard(t *testing.T) {
 		if _, ok := m.PrintCard(c.cols, 10001); ok {
 			t.Error("a card for #10001")
 		}
+	}
+}
+
+// plainLines is what was printed without its escape codes.
+func plainLines(lines []string) string {
+	plain := strings.Join(lines, "\n")
+	for strings.Contains(plain, "\x1b[") {
+		i := strings.Index(plain, "\x1b[")
+		j := i + 2
+		for j < len(plain) && (plain[j] < 0x40 || plain[j] > 0x7e) {
+			j++
+		}
+		plain = plain[:i] + plain[j+1:]
+	}
+	return plain
+}
+
+func TestPrintCardOfAnEcho(t *testing.T) {
+	m := colourModel(t, Options{})
+	var echo, burnt int
+	for _, tk := range m.tokens {
+		if tk.Echo == 1 {
+			echo = tk.ID
+		}
+		if ap, ok := m.opts.Atlas.Meta.ApparitionBySlot(tk.PurgedFor); ok && ap.Echo == 1 {
+			burnt = tk.ID
+		}
+	}
+	if echo == 0 || burnt == 0 {
+		t.Fatalf("Echo #1 is token %d and a token purged for it is %d", echo, burnt)
+	}
+	lines, _ := m.PrintCard(0, echo)
+	plain := plainLines(lines)
+	for _, want := range []string{"Echo #1 · unveiled ", "Celestial", "Nova", "unranked"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("Echo #1: missing %q", want)
+		}
+	}
+	if strings.Contains(plain, "apparition") {
+		t.Error("Echo #1 is called an apparition")
+	}
+	for i, r := range strings.Split(plain, "\n") {
+		if width(r) != 103 {
+			t.Fatalf("Echo #1: row %d is %d wide, want 103", i, width(r))
+		}
+	}
+	lines, _ = m.PrintCard(0, burnt)
+	plain = plainLines(lines)
+	if want := "echo #1     #" + itoa(echo) + "_"; !strings.Contains(plain, want) || strings.Contains(plain, "apparition") {
+		t.Errorf("#%d, purged for Echo #1: no %q in\n%s", burnt, want, plain)
 	}
 }
 

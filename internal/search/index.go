@@ -115,7 +115,7 @@ func (ix *Index) match(i int, t *atlas.Token, term *Term) bool {
 		case "purged":
 			return t.Purged
 		case "apparition":
-			return t.Apparition != 0
+			return t.Apparition != 0 && t.Echo == 0
 		case "auction":
 			return t.Auction
 		}
@@ -136,7 +136,7 @@ func (ix *Index) match(i int, t *atlas.Token, term *Term) bool {
 			v = p
 		case "rank":
 			if t.Rank == 0 {
-				return false // apparitions are unranked
+				return false // the Echoes are unranked
 			}
 			v = float64(t.Rank)
 		}

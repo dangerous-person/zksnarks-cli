@@ -134,8 +134,8 @@ func (m *Model) swatch(i int) art.RGB {
 	t := &m.tokens[i]
 	shared := m.skins[[2]string{t.Traits[0], t.Traits[1]}]
 	counts := make([]int, len(t.Art.Palette))
-	for _, p := range t.Art.Pix {
-		counts[p]++
+	for j := range t.Art.Pix {
+		counts[t.Art.Index(j)]++
 	}
 	var skin, all []int
 	for k, c := range t.Art.Palette {

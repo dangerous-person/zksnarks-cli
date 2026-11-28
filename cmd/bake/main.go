@@ -313,7 +313,7 @@ func build(s *snapshot) (*atlas.Atlas, error) {
 		},
 		Tokens: make([]atlas.Token, len(s.Tokens)),
 	}
-	var ties, merged, textured, maxPal atomic.Int64
+	var ties, textured, maxPal atomic.Int64
 	var wg sync.WaitGroup
 	errs := make([]error, len(s.Tokens))
 	next := atomic.Int64{}
@@ -336,13 +336,16 @@ func build(s *snapshot) (*atlas.Atlas, error) {
 					errs[i] = fmt.Errorf("token %d: %w", t.ID, err)
 					continue
 				}
-				ar, st, err := art.FromImage(img)
+				decode := art.FromImage
+				if t.Traits["Lineage"] == "Echo" {
+					decode = art.FromFlatImage // paintings redrawn as pixel art: no dot lattice
+				}
+				ar, st, err := decode(img)
 				if err != nil {
 					errs[i] = fmt.Errorf("token %d: %w", t.ID, err)
 					continue
 				}
 				ties.Add(int64(st.Ties))
-				merged.Add(int64(st.MergedDots))
 				for _, f := range ar.Tex {
 					if f&art.Dotted != 0 {
 						textured.Add(1)
@@ -389,13 +392,32 @@ func build(s *snapshot) (*atlas.Atlas, error) {
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	fmt.Printf("decoded %d tokens: %d textured, largest palette %d, %d tied pixels, %d merged dot colours\n",
-		len(a.Tokens), textured.Load(), maxPal.Load(), ties.Load(), merged.Load())
+	fmt.Printf("decoded %d tokens: %d textured, largest palette %d, %d tied pixels\n",
+		len(a.Tokens), textured.Load(), maxPal.Load(), ties.Load())
 	return a, nil
 }
 
-// addApparitions records the apparition slots and which slot every purged token unveiled.
-// Both endpoints are about the whole collection.
+// apiJSON reads an API response about the whole collection through the cache.
+func apiJSON(path string, v any) error {
+	cache := filepath.Join(*cacheDir, strings.ReplaceAll(strings.TrimPrefix(path, "/api/market/"), "/", "_")+".json")
+	var data []byte
+	var err error
+	if *offline {
+		data, err = os.ReadFile(cache)
+	} else if data, err = get(origin + path); err == nil {
+		err = writeAtomic(cache, data)
+	}
+	if err == nil {
+		err = json.Unmarshal(data, v)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+// addApparitions records the apparitions and the Echoes, and which of them every purged
+// token unveiled. All of these endpoints are about the whole collection.
 func addApparitions(a *atlas.Atlas) error {
 	var slots struct {
 		Slots []struct {
@@ -413,24 +435,11 @@ func addApparitions(a *atlas.Atlas) error {
 			Slot  int `json:"slot"`
 		} `json:"purged"`
 	}
-	for _, f := range []struct {
-		path string
-		v    any
-	}{{"/api/market/apparitions", &slots}, {"/api/market/apparitions/purged", &purged}} {
-		cache := filepath.Join(*cacheDir, strings.ReplaceAll(strings.TrimPrefix(f.path, "/api/market/"), "/", "_")+".json")
-		var data []byte
-		var err error
-		if *offline {
-			data, err = os.ReadFile(cache)
-		} else if data, err = get(origin + f.path); err == nil {
-			err = writeAtomic(cache, data)
-		}
-		if err != nil {
-			return fmt.Errorf("%s: %w", f.path, err)
-		}
-		if err := json.Unmarshal(data, f.v); err != nil {
-			return fmt.Errorf("%s: %w", f.path, err)
-		}
+	if err := apiJSON("/api/market/apparitions", &slots); err != nil {
+		return err
+	}
+	if err := apiJSON("/api/market/apparitions/purged", &purged); err != nil {
+		return err
 	}
 	for _, s := range slots.Slots {
 		if s.Apparition != nil {
@@ -447,6 +456,54 @@ func addApparitions(a *atlas.Atlas) error {
 		}
 	}
 	fmt.Printf("%d apparitions, %d purged tokens mapped to them\n", len(a.Meta.Apparitions), len(purged.Purged))
+
+	// The Echoes: the list gives their slots, and each one's own page the tokens purged for
+	// it. An Echo nobody has unveiled yet has no view.
+	var echoes struct {
+		Purge struct {
+			Slots []struct {
+				Echo int `json:"echo"`
+				View *struct {
+					Slot       int    `json:"slot"`
+					Token      int    `json:"token"`
+					Name       string `json:"name"`
+					UnlockedAt string `json:"unlockedAt"`
+				} `json:"view"`
+			} `json:"slots"`
+		} `json:"purge"`
+	}
+	if err := apiJSON("/api/market/echoes", &echoes); err != nil {
+		return err
+	}
+	unveiled, burnt := 0, 0
+	for _, s := range echoes.Purge.Slots {
+		if s.View == nil {
+			continue
+		}
+		var detail struct {
+			Purged []struct {
+				Token int `json:"token"`
+			} `json:"purged"`
+		}
+		if err := apiJSON("/api/market/echoes/"+strconv.Itoa(s.Echo), &detail); err != nil {
+			return err
+		}
+		e := atlas.Apparition{Slot: s.View.Slot, Echo: s.Echo, Token: s.View.Token, Name: s.View.Name, UnlockedAt: s.View.UnlockedAt}
+		i, ok := byID[e.Token]
+		if !ok || a.Tokens[i].Apparition != e.Slot {
+			return fmt.Errorf("%s is token %d, which the snapshot does not show in slot %d yet (bake again)", e.Name, e.Token, e.Slot)
+		}
+		a.Tokens[i].Echo = e.Echo
+		a.Meta.Apparitions = append(a.Meta.Apparitions, e)
+		unveiled++
+		for _, p := range detail.Purged {
+			if i, ok := byID[p.Token]; ok {
+				a.Tokens[i].PurgedFor = e.Slot
+				burnt++
+			}
+		}
+	}
+	fmt.Printf("%d echoes, %d purged tokens mapped to them\n", unveiled, burnt)
 	return nil
 }
 
@@ -463,6 +520,7 @@ func verify(data []byte, want *atlas.Atlas) error {
 		g := got.Tokens[i]
 		if g.ID != w.ID || g.Traits != w.Traits || g.Img != w.Img ||
 			!bytes.Equal(g.Art.Pix, w.Art.Pix) || !bytes.Equal(g.Art.Tex, w.Art.Tex) || !bytes.Equal(g.Art.Dot, w.Art.Dot) ||
+			!bytes.Equal(g.Art.PixHi, w.Art.PixHi) || !bytes.Equal(g.Art.DotHi, w.Art.DotHi) ||
 			len(g.Art.Palette) != len(w.Art.Palette) {
 			return fmt.Errorf("verify: token %d does not round-trip", w.ID)
 		}

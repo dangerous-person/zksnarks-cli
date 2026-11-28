@@ -15,12 +15,18 @@ const (
 
 // Stats reports judgement calls made while decoding one token.
 type Stats struct {
-	Ties       int // art pixels whose two most common colours cover the same area
-	MergedDots int // dot colours mapped to the nearest palette entry because the palette was full
+	Ties int // art pixels whose two most common colours cover the same area
 }
 
 // FromImage decodes a 520x520 source image into Art.
-func FromImage(img image.Image) (Art, Stats, error) {
+func FromImage(img image.Image) (Art, Stats, error) { return decode(img, true) }
+
+// FromFlatImage decodes a 520x520 source image that has no dot texture, keeping only the
+// base colour of every art pixel. The Echoes are such images, and eight of them were upscaled
+// with 1 px seams between the art pixels, which FromImage would take for dots.
+func FromFlatImage(img image.Image) (Art, Stats, error) { return decode(img, false) }
+
+func decode(img image.Image, textured bool) (Art, Stats, error) {
 	if b := img.Bounds(); b.Dx() != Size || b.Dy() != Size {
 		return Art{}, Stats{}, fmt.Errorf("art: image is %dx%d, want %dx%d", b.Dx(), b.Dy(), Size, Size)
 	}
@@ -43,12 +49,12 @@ func FromImage(img image.Image) (Art, Stats, error) {
 	}
 	var tex [Cells]uint8
 	var dots [Cells]RGB
-	for i := range base {
-		tex[i], dots[i] = texel(at, i%Grid, i/Grid, base[i])
+	if textured {
+		for i := range base {
+			tex[i], dots[i] = texel(at, i%Grid, i/Grid, base[i])
+		}
 	}
-	a, merged, err := pack(base, tex, dots)
-	st.MergedDots = merged
-	return a, st, err
+	return pack(base, tex, dots), st, nil
 }
 
 // mode returns the most common colour of an art pixel's 20x20 block. When two colours cover
@@ -194,54 +200,42 @@ func texel(at func(x, y int) RGB, bx, by int, bc RGB) (uint8, RGB) {
 	return flags, RGB{uint8(sum[0] / n), uint8(sum[1] / n), uint8(sum[2] / n)}
 }
 
-// pack builds the palette: base colours first, then dot colours. Should the palette overflow
-// 256 entries (the largest seen is 222), extra dot colours map to the nearest entry.
-func pack(base [Cells]RGB, tex [Cells]uint8, dots [Cells]RGB) (Art, int, error) {
+// pack builds the palette: base colours first, then dot colours. Every colour gets its own
+// entry, so nothing is rounded to a neighbour; a palette of more than 256 colours makes the
+// art wide (see Art).
+func pack(base [Cells]RGB, tex [Cells]uint8, dots [Cells]RGB) Art {
 	a := Art{Pix: make([]uint8, Cells), Tex: make([]uint8, Cells), Dot: make([]uint8, Cells)}
 	index := map[RGB]int{}
-	add := func(c RGB) (int, bool) {
-		if i, ok := index[c]; ok {
-			return i, true
-		}
-		if len(a.Palette) == 256 {
-			return 0, false
-		}
-		index[c] = len(a.Palette)
-		a.Palette = append(a.Palette, c)
-		return index[c], true
-	}
-	for i, c := range base {
-		p, ok := add(c)
+	add := func(c RGB) int {
+		i, ok := index[c]
 		if !ok {
-			return Art{}, 0, fmt.Errorf("art: more than 256 base colours")
+			i = len(a.Palette)
+			index[c] = i
+			a.Palette = append(a.Palette, c)
 		}
-		a.Pix[i] = uint8(p)
+		return i
 	}
-	merged := 0
+	var pix, dot [Cells]int
+	for i, c := range base {
+		pix[i] = add(c)
+	}
 	for i, c := range dots {
 		a.Tex[i] = tex[i]
-		if tex[i]&Dotted == 0 {
-			continue
-		}
-		p, ok := add(c)
-		if !ok {
-			p = nearest(a.Palette, c)
-			merged++
-		}
-		a.Dot[i] = uint8(p)
-	}
-	return a, merged, nil
-}
-
-func nearest(pal []RGB, c RGB) int {
-	best, bestD := 0, 1<<30
-	for i, p := range pal {
-		dr, dg, db := int(p[0])-int(c[0]), int(p[1])-int(c[1]), int(p[2])-int(c[2])
-		if d := dr*dr + dg*dg + db*db; d < bestD {
-			best, bestD = i, d
+		if tex[i]&Dotted != 0 {
+			dot[i] = add(c)
 		}
 	}
-	return best
+	wide := len(a.Palette) > 256
+	if wide {
+		a.PixHi, a.DotHi = make([]uint8, Cells), make([]uint8, Cells)
+	}
+	for i := range pix {
+		a.Pix[i], a.Dot[i] = uint8(pix[i]), uint8(dot[i])
+		if wide {
+			a.PixHi[i], a.DotHi[i] = uint8(pix[i]>>8), uint8(dot[i]>>8)
+		}
+	}
+	return a
 }
 
 // FromGrid reads a 26x26 pixel-art image at any size, such as the portraits on
@@ -287,6 +281,10 @@ func FromGrid(img image.Image) (Art, error) {
 			reps = append(reps, c)
 		}
 	}
-	a, _, err := pack(base, [Cells]uint8{}, [Cells]RGB{})
-	return a, err
+	a := pack(base, [Cells]uint8{}, [Cells]RGB{})
+	if len(a.Palette) > 256 {
+		// the portraits are redrawn through one-byte indices, see the luminaries in package ui
+		return Art{}, fmt.Errorf("art: %d colours, more than 256", len(a.Palette))
+	}
+	return a, nil
 }

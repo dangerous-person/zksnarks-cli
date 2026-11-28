@@ -170,7 +170,11 @@ func (m *Model) cardInfo(t *atlas.Token, w, h int, titled bool, ox, oy int) []li
 	if t.Purged {
 		add(text(bold(m.theme.Text), "PURGED_"))
 		if ap, ok := meta.ApparitionBySlot(t.PurgedFor); ok {
-			add(kv(m, "apparition", twoDigits(ap.Slot)+" #"+itoa(ap.Token)+"_", "", w))
+			if ap.Echo != 0 {
+				add(kv(m, "echo #"+itoa(ap.Echo), "#"+itoa(ap.Token)+"_", "", w))
+			} else {
+				add(kv(m, "apparition", twoDigits(ap.Slot)+" #"+itoa(ap.Token)+"_", "", w))
+			}
 			if at, ok := parseTime(ap.UnlockedAt); ok {
 				add(kv(m, "date", at.Local().Format("Jan 2, 2006"), "", w))
 			}

@@ -261,3 +261,17 @@ func TestFromArgs(t *testing.T) {
 		t.Errorf("the joined arguments do not parse: %+v", q)
 	}
 }
+
+// An Echo sits in an apparition slot of the API, but it is not an apparition.
+func TestApparitionStatusLeavesEchoesOut(t *testing.T) {
+	ts := fixture()
+	echo := tok(8, "Echo", "Celestial", "Nova", "None")
+	echo.Rank, echo.Apparition, echo.Echo = 0, 27, 1
+	ts = append(ts, echo)
+	ix := NewIndex(ts)
+	for q, want := range map[string][]int{"apparition": {6}, "echo": {8}, "lineage:echo": {8}} {
+		if got := ids(ts, ix.Run(Parse(q, ix.Cat), ts)); !slices.Equal(got, want) {
+			t.Errorf("%q = %v, want %v", q, got, want)
+		}
+	}
+}
